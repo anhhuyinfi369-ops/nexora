@@ -580,6 +580,56 @@ jobs:
           fi
           ls "$GITHUB_WORKSPACE/compiler-assets" || true
 
+      # ------------------------------------------------------------------
+      # amxmodx-libs.zip: only the AMXX stack (core + modules + metamod) of
+      # BOTH ABIs in one zip, laid out like the lib/ folder of an APK:
+      #   lib/arm64-v8a/libamxmodx.so, libmetamod.so, lib*_amxx_amd64.so
+      #   lib/armeabi-v7a/libamxmodx.so, libmetamod.so, lib*_amxx_arm.so
+      # The client, menu, YaPB and ReGameDLL (libcs) of nexora are left out on
+      # purpose, so they cannot replace the ones of your own CS16 client.
+      # ------------------------------------------------------------------
+      - name: Pack AMXX libs (arm64-v8a + armeabi-v7a) into one zip
+        if: steps.build_type.outputs.needs_libs == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BO="$GITHUB_WORKSPACE/build-out/lib"
+          PACK="$GITHUB_WORKSPACE/amxmodx-libs"
+          rm -rf "$PACK" "$GITHUB_WORKSPACE/amxmodx-libs.zip"
+          for ABI in arm64-v8a armeabi-v7a; do
+            if [ ! -f "$BO/$ABI/libamxmodx.so" ]; then
+              if [ "$ABI" = "arm64-v8a" ]; then
+                echo "::error::no arm64-v8a libamxmodx.so to pack"; exit 1
+              fi
+              echo "::warning::$ABI libs missing, the zip will only have arm64-v8a"
+              continue
+            fi
+            mkdir -p "$PACK/lib/$ABI"
+            shopt -s nullglob
+            for f in "$BO/$ABI/libamxmodx.so" "$BO/$ABI/libmetamod.so" "$BO/$ABI"/lib*_amxx_*.so; do
+              cp "$f" "$PACK/lib/$ABI/"
+            done
+            shopt -u nullglob
+            echo "$ABI: $(ls "$PACK/lib/$ABI" | wc -l) libs"
+          done
+          cat > "$PACK/README.txt" <<TXT
+          AMX Mod X libs for Android (nexora build $BUNDLE_VERSION)
+          lib/arm64-v8a   -> 64-bit (modules *_amxx_amd64.so)
+          lib/armeabi-v7a -> 32-bit (modules *_amxx_arm.so), trial build
+          Copy each folder to android/app/src/main/jniLibs/<abi>/ of your CS16 client.
+          Plugins must be compiled with the nexora amxxpc (64-bit cells on arm64).
+          TXT
+          (cd "$PACK" && zip -r -9 "$GITHUB_WORKSPACE/amxmodx-libs.zip" .)
+          unzip -l "$GITHUB_WORKSPACE/amxmodx-libs.zip"
+
+      - name: Upload amxmodx-libs.zip (artifact)
+        if: steps.build_type.outputs.needs_libs == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: amxmodx-libs
+          path: amxmodx-libs.zip
+          retention-days: 14
+
       - name: Install Android SDK platform & build tools
         if: steps.build_type.outputs.needs_android == 'true'
         shell: bash
@@ -710,7 +760,7 @@ jobs:
               git push origin libs
               gh release create libs --title "Nexora Libs" --notes "Native libs and manifests (rolling)."
             fi
-            gh release upload libs --clobber manifest.json manifest-v7a.json build-meta.json incremental/arm64-v8a/*.so incremental-v7a/armeabi-v7a/*.so compiler-assets/* 2>/dev/null || true
+            gh release upload libs --clobber manifest.json manifest-v7a.json build-meta.json incremental/arm64-v8a/*.so incremental-v7a/armeabi-v7a/*.so compiler-assets/* amxmodx-libs.zip 2>/dev/null || true
           fi
 
           BODY="Nexora Continuous build ${APP_VERSION_NAME:-}
